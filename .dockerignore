@@ -1,0 +1,6 @@
+.git
+.author-probes
+.verification-source.sha256
+checksums.log
+bin/
+*.qsp
