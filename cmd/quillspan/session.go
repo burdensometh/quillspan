@@ -93,6 +93,9 @@ func (req request) selection(cat model.Catalog, rows int, readLimit uint64) (que
 	opts := archive.DefaultOptions()
 	opts.Physical = req.Physical
 	opts.ReadLimit = readLimit
+	// A request that names neither endpoint does not constrain the time axis,
+	// so points without a projectable common time are returned too.
+	opts.Filter.AllowUntimed = req.First == nil && req.Last == nil
 	if req.First != nil {
 		opts.Filter.Window.First = *req.First
 	}

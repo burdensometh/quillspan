@@ -21,20 +21,26 @@ const (
 )
 
 type Row struct {
-	Clock   uint32           `json:"clock"`
-	Ordinal uint64           `json:"ordinal"`
-	Tick    int64            `json:"tick"`
-	Time    int64            `json:"time"`
-	Bits    string           `json:"bits"`
-	Class   model.FloatClass `json:"class"`
-	Source  model.Position   `json:"source"`
+	Clock     uint32           `json:"clock"`
+	Ordinal   uint64           `json:"ordinal"`
+	Tick      int64            `json:"tick"`
+	Time      *int64           `json:"time"`
+	TimeValid bool             `json:"time_valid"`
+	Bits      string           `json:"bits"`
+	Class     model.FloatClass `json:"class"`
+	Source    model.Position   `json:"source"`
 }
 
 func NewRow(p model.Point) Row {
-	return Row{
-		Clock: p.Clock, Ordinal: p.Ordinal, Tick: p.Tick, Time: p.Time, Bits: model.HexBits(p.Bits),
-		Class: model.Classify(p.Bits), Source: p.Source,
+	row := Row{
+		Clock: p.Clock, Ordinal: p.Ordinal, Tick: p.Tick, TimeValid: p.TimeValid,
+		Bits: model.HexBits(p.Bits), Class: model.Classify(p.Bits), Source: p.Source,
 	}
+	if p.TimeValid {
+		time := p.Time
+		row.Time = &time
+	}
+	return row
 }
 
 type Selection struct {

@@ -57,13 +57,28 @@ type Position struct {
 
 type Point struct {
 	Sample
-	Time   int64
-	Source Position
+	// Time is the projected common nanosecond instant when TimeValid is true.
+	// When TimeValid is false the projection Origin+Tick*Step is not
+	// representable as int64 and Time holds the canonical zero value; the
+	// point is still stored and recoverable by clock and ordinal.
+	Time      int64
+	TimeValid bool
+	Source    Position
 }
 
+// ComparePoint orders by projected time, then clock and ordinal, then physical
+// position. Points without a usable common time sort after every timed point;
+// their identity and physical position still give a total order.
 func ComparePoint(a, b Point) int {
-	if ordered := cmp.Compare(a.Time, b.Time); ordered != 0 {
-		return ordered
+	switch {
+	case a.TimeValid && !b.TimeValid:
+		return -1
+	case !a.TimeValid && b.TimeValid:
+		return 1
+	case a.TimeValid && b.TimeValid:
+		if ordered := cmp.Compare(a.Time, b.Time); ordered != 0 {
+			return ordered
+		}
 	}
 	if ordered := CompareKey(a.Key(), b.Key()); ordered != 0 {
 		return ordered

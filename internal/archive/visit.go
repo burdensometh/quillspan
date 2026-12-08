@@ -51,7 +51,10 @@ type Options struct {
 }
 
 func DefaultOptions() Options {
-	return Options{Filter: model.Filter{Window: model.AllTime()}, ScanLimit: framing.DefaultScanBytes}
+	return Options{
+		Filter:    model.Filter{Window: model.AllTime(), AllowUntimed: true},
+		ScanLimit: framing.DefaultScanBytes,
+	}
 }
 
 type Result struct {
@@ -180,19 +183,20 @@ func (a *Archive) readSegment(session *framing.Session, offset int64, h framing.
 	if !ok {
 		return Segment{}, fmt.Errorf("segment uses missing clock %d", layout.Summary.Clock)
 	}
-	entry, err := index.NewEntry(offset, h, layout.Summary, clock)
-	if err != nil {
-		return Segment{}, err
-	}
 	points := make([]model.Point, len(samples))
 	for i, s := range samples {
-		time, err := clock.Project(s.Tick)
-		if err != nil {
-			return Segment{}, fmt.Errorf("row %d: %w", i, err)
+		point := model.Point{
+			Sample: s, Source: model.Position{Offset: offset, Segment: h.ID, Row: uint32(i)},
 		}
-		points[i] = model.Point{
-			Sample: s, Time: time, Source: model.Position{Offset: offset, Segment: h.ID, Row: uint32(i)},
+		if projected, err := clock.Project(s.Tick); err == nil {
+			point.Time = projected
+			point.TimeValid = true
 		}
+		points[i] = point
+	}
+	entry, err := index.NewEntry(offset, h, layout.Summary, clock, samples)
+	if err != nil {
+		return Segment{}, err
 	}
 	return Segment{Entry: entry, Layout: layout, Points: points}, nil
 }

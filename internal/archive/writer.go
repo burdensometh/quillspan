@@ -36,15 +36,16 @@ func (o WriteOptions) validate() error {
 }
 
 type WriteReceipt struct {
-	Version      byte   `json:"version"`
-	Clocks       int    `json:"clocks"`
-	Samples      uint64 `json:"samples"`
-	Segments     int    `json:"segments"`
-	DataBytes    int64  `json:"data_bytes"`
-	ArchiveBytes int64  `json:"archive_bytes"`
-	TimeBytes    uint64 `json:"time_bytes"`
-	OrdinalBytes uint64 `json:"ordinal_bytes"`
-	ValueBytes   uint64 `json:"value_bytes"`
+	Version        byte   `json:"version"`
+	Clocks         int    `json:"clocks"`
+	Samples        uint64 `json:"samples"`
+	UntimedSamples uint64 `json:"untimed_samples"`
+	Segments       int    `json:"segments"`
+	DataBytes      int64  `json:"data_bytes"`
+	ArchiveBytes   int64  `json:"archive_bytes"`
+	TimeBytes      uint64 `json:"time_bytes"`
+	OrdinalBytes   uint64 `json:"ordinal_bytes"`
+	ValueBytes     uint64 `json:"value_bytes"`
 }
 
 type track struct {
@@ -109,8 +110,11 @@ func (w *Writer) add(sample model.Sample) error {
 			return fmt.Errorf("sample %s: %w", sample.Key(), err)
 		}
 	}
+	// A projection outside int64 is not a sealing error: the local tick and
+	// ordinal are still valid and the point is stored verbatim and marked as
+	// having no usable common time in the directory and query rows.
 	if _, err := t.clock.Project(sample.Tick); err != nil {
-		return fmt.Errorf("sample %s: %w", sample.Key(), err)
+		w.report.UntimedSamples++
 	}
 	if len(t.points) == 0 {
 		t.queued = w.report.Samples
@@ -161,7 +165,7 @@ func (w *Writer) flush(t *track) error {
 	if err != nil {
 		return err
 	}
-	entry, err := index.NewEntry(at, h, layout.Summary, t.clock)
+	entry, err := index.NewEntry(at, h, layout.Summary, t.clock, t.points)
 	if err != nil {
 		return err
 	}

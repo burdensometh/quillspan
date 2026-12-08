@@ -17,6 +17,8 @@ import (
 type selectorFlags struct {
 	first        int64
 	last         int64
+	fromSet      bool
+	toSet        bool
 	clock        string
 	ordinals     string
 	physical     bool
@@ -25,11 +27,40 @@ type selectorFlags struct {
 	scanLimit    int64
 }
 
+// int64TimeValue records both the parsed nanosecond value and whether the flag
+// was explicitly provided, so a bare query keeps the time axis unconstrained
+// (and therefore includes points without a projectable common time).
+type int64TimeValue struct {
+	dst *int64
+	set *bool
+}
+
+func (v *int64TimeValue) Set(text string) error {
+	value, err := strconv.ParseInt(strings.TrimSpace(text), 10, 64)
+	if err != nil {
+		return err
+	}
+	*v.dst = value
+	if v.set != nil {
+		*v.set = true
+	}
+	return nil
+}
+
+func (v *int64TimeValue) String() string {
+	if v.dst == nil {
+		return "0"
+	}
+	return strconv.FormatInt(*v.dst, 10)
+}
+
 func scanFlags(f *flag.FlagSet) *selectorFlags {
 	b := archive.DefaultOptions()
 	o := new(selectorFlags)
-	f.Int64Var(&o.first, "from", math.MinInt64, "inclusive first shared nanosecond")
-	f.Int64Var(&o.last, "to", math.MaxInt64, "inclusive last shared nanosecond")
+	o.first = math.MinInt64
+	o.last = math.MaxInt64
+	f.Var(&int64TimeValue{dst: &o.first, set: &o.fromSet}, "from", "inclusive first shared nanosecond")
+	f.Var(&int64TimeValue{dst: &o.last, set: &o.toSet}, "to", "inclusive last shared nanosecond")
 	f.StringVar(&o.clock, "clock", "", "comma-separated clock IDs or names")
 	f.StringVar(&o.ordinals, "ordinals", "", "inclusive ordinal range FIRST:LAST")
 	f.BoolVar(&o.physical, "physical", false, "traverse the physical stream")
@@ -40,8 +71,12 @@ func scanFlags(f *flag.FlagSet) *selectorFlags {
 }
 
 func (o *selectorFlags) options(c model.Catalog) (archive.Options, error) {
+	timeExplicit := o.fromSet || o.toSet
 	result := archive.Options{
-		Filter:   model.Filter{Window: model.Window{First: o.first, Last: o.last}},
+		Filter: model.Filter{
+			Window:       model.Window{First: o.first, Last: o.last},
+			AllowUntimed: !timeExplicit,
+		},
 		Physical: o.physical, RequireIndex: o.requireIndex, ReadLimit: o.readLimit, ScanLimit: o.scanLimit,
 	}
 	if o.clock != "" {

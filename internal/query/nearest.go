@@ -24,6 +24,11 @@ func Nearest(ctx context.Context, a *archive.Archive, options archive.Options, a
 	var foundBefore, foundAfter bool
 	scan, err := a.Visit(ctx, options, func(s archive.Segment) error {
 		for _, p := range s.Points {
+			// Points without a usable common instant cannot be neighbors of
+			// an instant and are left to identity/ordinal recovery.
+			if !p.TimeValid {
+				continue
+			}
 			if p.Time <= at && (!foundBefore || prefer(p, before, true)) {
 				before = p
 				foundBefore = true

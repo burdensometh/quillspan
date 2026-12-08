@@ -81,11 +81,12 @@ func (g *gapHeap) Pop() any {
 }
 
 type cadenceState struct {
-	track   CadenceTrack
-	pending model.Point
-	seen    bool
-	minimum uint64
-	gaps    gapHeap
+	track      CadenceTrack
+	pending    model.Point
+	timeAnchor *model.Point
+	seen       bool
+	minimum    uint64
+	gaps       gapHeap
 }
 
 func Cadence(ctx context.Context, a *archive.Archive, options CadenceOptions) (CadenceReport, error) {
@@ -126,20 +127,39 @@ func (c *cadenceState) observe(point model.Point, opts CadenceOptions) error {
 	if !c.seen {
 		c.pending = point
 		c.seen = true
+		if point.TimeValid {
+			anchor := point
+			c.timeAnchor = &anchor
+		}
 		return nil
 	}
 	if err := model.CheckNext(c.pending.Sample, point.Sample); err != nil {
 		return err
 	}
-	if c.pending.Time > point.Time {
+	c.pending = point
+	// Intervals in common nanoseconds only span consecutive projectable
+	// points; an unprojectable point breaks the time chain (its local tick
+	// and ordinal remain part of the identity sequence).
+	if !point.TimeValid || c.timeAnchor == nil || !c.timeAnchor.TimeValid {
+		if point.TimeValid {
+			anchor := point
+			c.timeAnchor = &anchor
+		} else {
+			c.timeAnchor = nil
+		}
+		return nil
+	}
+	before := *c.timeAnchor
+	if before.Time > point.Time {
 		return errors.New("cadence cannot compare reversed projected times")
 	}
 	pair := gapPair{
-		before: c.pending, after: point,
-		distance: model.Span(c.pending.Time, point.Time),
-		skipped:  point.Ordinal - c.pending.Ordinal - 1,
+		before: before, after: point,
+		distance: model.Span(before.Time, point.Time),
+		skipped:  point.Ordinal - before.Ordinal - 1,
 	}
-	c.pending = point
+	anchor := point
+	c.timeAnchor = &anchor
 	if c.track.Steps == 0 {
 		c.minimum = pair.distance
 	} else {

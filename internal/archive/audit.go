@@ -20,26 +20,30 @@ type LaneReport struct {
 }
 
 type TrackReport struct {
-	Clock    model.Clock                 `json:"clock"`
-	Segments uint64                      `json:"segments"`
-	Samples  uint64                      `json:"samples"`
-	First    *model.Position             `json:"first,omitempty"`
-	Last     *model.Position             `json:"last,omitempty"`
-	Ticks    *model.Window               `json:"ticks,omitempty"`
-	Time     *model.Window               `json:"time,omitempty"`
-	Ordinals *model.OrdinalRange         `json:"ordinals,omitempty"`
-	Classes  map[model.FloatClass]uint64 `json:"classes,omitempty"`
+	Clock       model.Clock                 `json:"clock"`
+	Segments    uint64                      `json:"segments"`
+	Samples     uint64                      `json:"samples"`
+	Untimed     uint64                      `json:"untimed_samples"`
+	UntimedSegs uint64                      `json:"untimed_segments"`
+	First       *model.Position             `json:"first,omitempty"`
+	Last        *model.Position             `json:"last,omitempty"`
+	Ticks       *model.Window               `json:"ticks,omitempty"`
+	Time        *model.Window               `json:"time,omitempty"`
+	Ordinals    *model.OrdinalRange         `json:"ordinals,omitempty"`
+	Classes     map[model.FloatClass]uint64 `json:"classes,omitempty"`
 }
 
 type Audit struct {
-	Archive        Information             `json:"archive"`
-	Data           Result                  `json:"data"`
-	IndexRead      framing.Metrics         `json:"index_read"`
-	Directory      index.Work              `json:"directory"`
-	Matches        uint64                  `json:"matching_entries"`
-	DirectoryValid bool                    `json:"directory_valid"`
-	TrackReports   []TrackReport           `json:"tracks"`
-	Compression    map[string][]LaneReport `json:"compression"`
+	Archive         Information             `json:"archive"`
+	Data            Result                  `json:"data"`
+	IndexRead       framing.Metrics         `json:"index_read"`
+	Directory       index.Work              `json:"directory"`
+	Matches         uint64                  `json:"matching_entries"`
+	DirectoryValid  bool                    `json:"directory_valid"`
+	UntimedSamples  uint64                  `json:"untimed_samples"`
+	UntimedSegments uint64                  `json:"untimed_segments"`
+	TrackReports    []TrackReport           `json:"tracks"`
+	Compression     map[string][]LaneReport `json:"compression"`
 }
 
 func (a Audit) Healthy() bool {
@@ -47,9 +51,11 @@ func (a Audit) Healthy() bool {
 }
 
 type auditCollector struct {
-	physical map[uint64]index.Entry
-	tracks   map[uint32]*TrackReport
-	lanes    [3]map[string]LaneReport
+	physical        map[uint64]index.Entry
+	tracks          map[uint32]*TrackReport
+	lanes           [3]map[string]LaneReport
+	totalUntimed    uint64
+	totalUntimedSeg uint64
 }
 
 func newCollector(cat model.Catalog) *auditCollector {
@@ -72,18 +78,31 @@ func (c *auditCollector) collect(s Segment) error {
 	first, last := s.Points[0], s.Points[len(s.Points)-1]
 	if t.First == nil {
 		t.First = &first.Source
-		t.Ticks = &model.Window{First: first.Tick}
-		t.Time = &model.Window{First: first.Time}
-		t.Ordinals = &model.OrdinalRange{First: first.Ordinal}
+		t.Ticks = &model.Window{First: first.Tick, Last: first.Tick}
+		t.Ordinals = &model.OrdinalRange{First: first.Ordinal, Last: first.Ordinal}
 	}
 	t.Last = &last.Source
 	t.Ticks.Last = last.Tick
-	t.Time.Last = last.Time
 	t.Ordinals.Last = last.Ordinal
 	t.Segments++
 	t.Samples += uint64(len(s.Points))
+	if s.Entry.Flags&index.EntryFlagHasUntimed != 0 {
+		t.UntimedSegs++
+		c.totalUntimedSeg++
+	}
 	for _, p := range s.Points {
 		t.Classes[model.Classify(p.Bits)]++
+		if p.TimeValid {
+			if t.Time == nil {
+				t.Time = &model.Window{First: p.Time, Last: p.Time}
+			} else {
+				t.Time.First = min(t.Time.First, p.Time)
+				t.Time.Last = max(t.Time.Last, p.Time)
+			}
+		} else {
+			t.Untimed++
+			c.totalUntimed++
+		}
 	}
 	for i, name := range s.Layout.Names() {
 		lane := c.lanes[i][name]
@@ -97,6 +116,8 @@ func (c *auditCollector) collect(s Segment) error {
 }
 
 func (c *auditCollector) report(out *Audit) {
+	out.UntimedSamples = c.totalUntimed
+	out.UntimedSegments = c.totalUntimedSeg
 	for _, id := range slices.Sorted(maps.Keys(c.tracks)) {
 		out.TrackReports = append(out.TrackReports, *c.tracks[id])
 	}

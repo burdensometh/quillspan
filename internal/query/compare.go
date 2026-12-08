@@ -149,7 +149,9 @@ func (c *Comparison) record(item Difference, limit int) {
 
 func (c *Comparison) comparePair(a, b namedPoint, limit int) {
 	left, right := a.point, b.point
-	timeChanged := left.Time != right.Time || left.Tick != right.Tick
+	timeChanged := left.TimeValid != right.TimeValid ||
+		(left.TimeValid && right.TimeValid && left.Time != right.Time) ||
+		left.Tick != right.Tick
 	bitsChanged := left.Bits != right.Bits
 	if !timeChanged && !bitsChanged {
 		c.Equal++

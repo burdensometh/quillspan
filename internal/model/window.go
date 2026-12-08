@@ -52,9 +52,15 @@ func (w Window) Distance(time int64) uint64 {
 }
 
 type Filter struct {
-	Window   Window
-	Clocks   map[uint32]struct{}
-	Ordinals *OrdinalRange
+	Window Window
+	// AllowUntimed admits points whose Origin+Tick*Step projection is not
+	// representable as int64, even though such points cannot lie in Window.
+	// A Filter built with an explicit Window keeps the legacy strict behavior
+	// (untimed points excluded); default full scans and bare identity/ordinal
+	// reads set this so every stored point stays recoverable.
+	AllowUntimed bool
+	Clocks       map[uint32]struct{}
+	Ordinals     *OrdinalRange
 }
 
 type OrdinalRange struct {
@@ -95,6 +101,16 @@ func (f Filter) AcceptClock(id uint32) bool {
 }
 
 func (f Filter) Match(p Point) bool {
-	return f.AcceptClock(p.Clock) && f.Window.Contains(p.Time) &&
-		(f.Ordinals == nil || f.Ordinals.Contains(p.Ordinal))
+	if !f.AcceptClock(p.Clock) {
+		return false
+	}
+	if f.Ordinals != nil && !f.Ordinals.Contains(p.Ordinal) {
+		return false
+	}
+	if !p.TimeValid {
+		// Untimed points have no common instant and can only be returned by
+		// reads that do not constrain the time axis.
+		return f.AllowUntimed
+	}
+	return f.Window.Contains(p.Time)
 }

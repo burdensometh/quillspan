@@ -1,0 +1,15 @@
+# Example batch whose last wide-a points have valid local ticks and ordinals
+# but whose common nanosecond projection overflows signed int64. QuillSpan
+# seals all points; the overflowing rows come back with "time": null and
+# "time_valid": false, remain reachable by clock and ordinal, and the
+# projectable row (ordinal 10) still answers common-time windows together
+# with the unaffected clock bench-b.
+clock,1,wide-a,9223372036854775000,1000
+clock,2,bench-b,0,1
+point,1,10,0,3ff0000000000000
+point,1,11,1,4000000000000000
+point,1,12,2,4008000000000000
+point,2,0,0,3ff0000000000000
+point,2,1,1,4000000000000000
+point,2,2,2,4008000000000000
+point,1,13,3,4010000000000000

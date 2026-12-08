@@ -11,11 +11,12 @@ import (
 )
 
 const (
-	pageFixed   = 40
-	boundsBytes = 36
-	leafMax     = listHeader + LeafEntries*EntryBytes
-	rootMax     = listHeader + MaxPages*(pageFixed+LeafEntries*boundsBytes)
-	flatMax     = listHeader + framing.MaxSegments*EntryBytes
+	pageFixed       = 40
+	boundsBytes     = 36 // original clock-bound record width
+	boundsBytesFlag = 40 // extended record: original 36 bytes plus uint32 flags
+	leafMax         = listHeader + LeafEntries*EntryBytes
+	rootMax         = listHeader + MaxPages*pageFixed + framing.MaxSegments*boundsBytesFlag
+	flatMax         = listHeader + framing.MaxSegments*EntryBytes
 )
 
 type Page struct {
@@ -30,8 +31,19 @@ type Page struct {
 
 func (p Page) Matches(filter model.Filter) bool {
 	for _, clock := range p.Clocks {
-		if filter.AcceptClock(clock.Clock) && filter.Window.Intersects(clock.Time) &&
-			(filter.Ordinals == nil || filter.Ordinals.Intersects(clock.Ordinal)) {
+		if !filter.AcceptClock(clock.Clock) {
+			continue
+		}
+		if filter.Ordinals != nil && !filter.Ordinals.Intersects(clock.Ordinal) {
+			continue
+		}
+		if clock.AllUntimed() {
+			if filter.AllowUntimed {
+				return true
+			}
+			continue
+		}
+		if clock.Time.Intersects(filter.Window) {
 			return true
 		}
 	}
@@ -42,7 +54,7 @@ func encodePages(pages []Page) []byte {
 	data := make([]byte, listHeader)
 	le.PutUint32(data, uint32(len(pages)))
 	le.PutUint16(data[4:], pageFixed)
-	le.PutUint16(data[6:], boundsBytes)
+	le.PutUint16(data[6:], boundsBytesFlag)
 	for _, p := range pages {
 		data = le.AppendUint64(data, uint64(p.Offset))
 		data = le.AppendUint32(data, p.Bytes)
@@ -57,14 +69,19 @@ func encodePages(pages []Page) []byte {
 			data = le.AppendUint64(data, uint64(clock.Time.Last))
 			data = le.AppendUint64(data, clock.Ordinal.First)
 			data = le.AppendUint64(data, clock.Ordinal.Last)
+			data = le.AppendUint32(data, clock.Flags)
 		}
 	}
 	return data
 }
 
 func decodePages(data []byte, start int64, footer framing.Footer, cat model.Catalog) ([]Page, error) {
-	if len(data) < listHeader || le.Uint16(data[4:]) != pageFixed || le.Uint16(data[6:]) != boundsBytes {
+	if len(data) < listHeader || le.Uint16(data[4:]) != pageFixed {
 		return nil, errors.New("invalid page directory header")
+	}
+	boundWidth := int(le.Uint16(data[6:]))
+	if boundWidth != boundsBytes && boundWidth != boundsBytesFlag {
+		return nil, errors.New("unsupported clock bound width")
 	}
 	count := le.Uint32(data)
 	expect := (footer.Segments + LeafEntries - 1) / LeafEntries
@@ -77,11 +94,11 @@ func decodePages(data []byte, start int64, footer framing.Footer, cat model.Cata
 	firstID := uint64(1)
 	priorClock := make(map[uint32]ClockBounds)
 	for i := uint32(0); i < count; i++ {
-		n, err := decodePage(data, cat)
+		n, err := decodePage(data, cat, boundWidth)
 		if err != nil {
 			return nil, fmt.Errorf("page descriptor %d: %w", i+1, err)
 		}
-		data = data[pageFixed+len(n.Clocks)*boundsBytes:]
+		data = data[pageFixed+len(n.Clocks)*boundWidth:]
 		want := min(LeafEntries, uint32(uint64(footer.Segments)-firstID+1))
 		if n.DataStart != dataOffset || n.Offset != indexOffset || n.FirstID != firstID ||
 			n.Count != want || n.DataEnd <= n.DataStart || n.DataEnd > footer.DataEnd ||
@@ -90,9 +107,13 @@ func decodePages(data []byte, start int64, footer framing.Footer, cat model.Cata
 			return nil, fmt.Errorf("page %d does not continue declared archive coverage", i+1)
 		}
 		for _, current := range n.Clocks {
-			if previous, ok := priorClock[current.Clock]; ok &&
-				(current.Time.First < previous.Time.Last || current.Ordinal.First <= previous.Ordinal.Last) {
-				return nil, fmt.Errorf("page %d rolls back clock %d", i+1, current.Clock)
+			if previous, ok := priorClock[current.Clock]; ok {
+				ordinalRollback := current.Ordinal.First <= previous.Ordinal.Last
+				timeRollback := !current.AllUntimed() && !previous.AllUntimed() &&
+					current.Time.First < previous.Time.Last
+				if ordinalRollback || timeRollback {
+					return nil, fmt.Errorf("page %d rolls back clock %d", i+1, current.Clock)
+				}
 			}
 			priorClock[current.Clock] = current
 		}
@@ -107,13 +128,13 @@ func decodePages(data []byte, start int64, footer framing.Footer, cat model.Cata
 	return pages, nil
 }
 
-func decodePage(data []byte, cat model.Catalog) (Page, error) {
+func decodePage(data []byte, cat model.Catalog, boundWidth int) (Page, error) {
 	if len(data) < pageFixed {
 		return Page{}, errors.New("short page descriptor")
 	}
 	count, clocks := uint32(le.Uint16(data[12:])), int(le.Uint16(data[14:]))
 	if count == 0 || count > LeafEntries || clocks == 0 || clocks > int(count) ||
-		len(data)-pageFixed < clocks*boundsBytes {
+		len(data)-pageFixed < clocks*boundWidth {
 		return Page{}, errors.New("invalid page clock or entry count")
 	}
 	offset, start, end := le.Uint64(data), le.Uint64(data[16:]), le.Uint64(data[24:])
@@ -138,12 +159,21 @@ func decodePage(data []byte, cat model.Catalog) (Page, error) {
 			Time:    model.Window{First: int64(le.Uint64(data[4:])), Last: int64(le.Uint64(data[12:]))},
 			Ordinal: model.OrdinalRange{First: le.Uint64(data[20:]), Last: le.Uint64(data[28:])},
 		}
+		if boundWidth == boundsBytesFlag {
+			clock.Flags = le.Uint32(data[36:])
+			if clock.Flags&^ClockBoundMask != 0 {
+				return Page{}, errors.New("page clock bound has unrecognized flags")
+			}
+			if clock.AllUntimed() && clock.Time != (model.Window{}) {
+				return Page{}, errors.New("all-untimed clock bound must use zero time bounds")
+			}
+		}
 		if clock.Time.First > clock.Time.Last || clock.Ordinal.First > clock.Ordinal.Last {
 			return Page{}, errors.New("reversed page clock bounds")
 		}
 		page.Clocks = append(page.Clocks, clock)
 		lastID = id
-		data = data[boundsBytes:]
+		data = data[boundWidth:]
 	}
 	return page, nil
 }

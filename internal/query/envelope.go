@@ -70,6 +70,9 @@ func Envelope(ctx context.Context, a *archive.Archive, options BucketOptions) (B
 	var err error
 	output.Scan, err = a.Visit(ctx, options.Selection, func(s archive.Segment) error {
 		for _, point := range s.Points {
+			if !point.TimeValid {
+				continue
+			}
 			position := model.Span(window.First, point.Time)
 			key := bucketKey{number: position / options.Width, clock: point.Clock}
 			entry := buckets[key]

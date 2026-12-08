@@ -63,6 +63,29 @@ func (c Clock) Project(tick int64) (int64, error) {
 	return int64(uint64(c.Origin) - magnitude*c.Step), nil
 }
 
+// ProjectSpan projects every sample tick and returns the inclusive bounds of
+// the points that have a representable common time. Untimed points (projection
+// outside int64) are counted separately and never contribute to the window.
+// The window is the canonical zero Window when no sample projects.
+func (c Clock) ProjectSpan(samples []Sample) (window Window, timed, untimed int) {
+	var first, last int64
+	for _, sample := range samples {
+		projected, err := c.Project(sample.Tick)
+		if err != nil {
+			untimed++
+			continue
+		}
+		if timed == 0 {
+			first, last = projected, projected
+		} else {
+			first = min(first, projected)
+			last = max(last, projected)
+		}
+		timed++
+	}
+	return Window{First: first, Last: last}, timed, untimed
+}
+
 type Catalog struct {
 	ordered []Clock
 	byID    map[uint32]Clock

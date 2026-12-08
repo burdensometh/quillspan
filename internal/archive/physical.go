@@ -156,9 +156,8 @@ func (w *walk) confirmSample(at int64, h framing.FrameHeader) (bool, error) {
 	if !known {
 		return false, nil
 	}
-	if _, err := layout.Summary.Times(clock); err != nil {
-		return false, nil
-	}
+	// Projection overflow is a supported state rather than a structural
+	// defect: Inspect validated the prefix and the payload CRC was checked.
 	if last, ok := w.clocks[clock.ID]; ok {
 		if layout.Summary.Ordinals.First <= last.Ordinal || layout.Summary.Ticks.First < last.Tick {
 			return false, nil
