@@ -2,6 +2,8 @@ package archive
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -13,16 +15,30 @@ import (
 )
 
 type Archive struct {
-	file        *os.File
-	source      framing.Source
-	head        framing.Header
-	footer      framing.Footer
-	footerOK    bool
-	catalog     model.Catalog
-	directory   index.Directory
-	directoryOK bool
-	initial     []Issue
-	openMetrics framing.Metrics
+	file         *os.File
+	source       framing.Source
+	head         framing.Header
+	footer       framing.Footer
+	footerOK     bool
+	catalog      model.Catalog
+	catalogBytes []byte
+	directory    index.Directory
+	directoryOK  bool
+	initial      []Issue
+	openMetrics  framing.Metrics
+}
+
+// Identity binds a resume credential to one concrete archive. It is derived
+// only from immutable on-disk structure, so reopening the same file restores
+// it while repacking, rewriting or damaging the structure changes it.
+type Identity struct {
+	Revision      byte   `json:"revision"`
+	Size          int64  `json:"size"`
+	DataStart     int64  `json:"data_start"`
+	DataEnd       int64  `json:"data_end"`
+	Root          int64  `json:"directory_offset"`
+	Segments      uint32 `json:"segments"`
+	CatalogDigest string `json:"catalog_digest"`
 }
 
 type Information struct {
@@ -76,7 +92,7 @@ func OpenReader(reader io.ReaderAt, size int64) (*Archive, error) {
 	if err != nil {
 		return nil, fmt.Errorf("clock catalog: %w", err)
 	}
-	a := &Archive{source: source, head: head, catalog: clocks}
+	a := &Archive{source: source, head: head, catalog: clocks, catalogBytes: append([]byte(nil), clockBytes...)}
 	footer, err := session.Footer(head.DataStart(), head.Version)
 	if err != nil {
 		a.initial = append(a.initial, newIssue(size-framing.FooterBytes, 0, "footer", err, false))
@@ -103,6 +119,28 @@ func (a *Archive) Close() error {
 
 func (a *Archive) Catalog() model.Catalog {
 	return a.catalog
+}
+
+// DirectoryUsable reports whether indexed selection is available.
+func (a *Archive) DirectoryUsable() bool {
+	return a.directoryOK
+}
+
+// Identity returns the immutable binding used to validate resume credentials.
+func (a *Archive) Identity() Identity {
+	sum := sha256.Sum256(a.catalogBytes)
+	id := Identity{
+		Revision:      a.head.Version,
+		Size:          a.source.Size(),
+		DataStart:     a.head.DataStart(),
+		CatalogDigest: hex.EncodeToString(sum[:]),
+	}
+	if a.footerOK {
+		id.DataEnd = a.footer.DataEnd
+		id.Root = a.footer.Root
+		id.Segments = a.footer.Segments
+	}
+	return id
 }
 
 func (a *Archive) Info() Information {

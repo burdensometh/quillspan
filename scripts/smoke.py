@@ -81,7 +81,42 @@ def smoke(binary, root):
     assert [r["id"] for r in session] == ["signed-zero", "mistake", "retry"]
     assert session[0]["rows"][0]["bits"] == "8000000000000000"
     assert "error" in session[1] and session[2]["rows"][0]["ordinal"] == 3
+    resumable(binary, new)
     return {"status": "public smoke passed", "revisions": [1, 2], "rows": 8, "window_rows": 5}
+
+
+def resumable(binary, archive):
+    # Drive a resumable, cursor-based time-order read in small batches and
+    # confirm the concatenation equals one complete time-sorted read and that
+    # every emitted point keeps its physical origin.
+    full = rows(run(binary, "query", "-order", "time", archive).stdout)
+    paged, token = [], ""
+    while True:
+        request = {"id": "page", "order": "time", "limit": 3, "cursor": token}
+        reply = rows(
+            run(binary, "session", archive, input_text=json.dumps(request) + "\n").stdout
+        )[0]
+        assert "error" not in reply, reply
+        paged.extend(reply["rows"])
+        if reply.get("done"):
+            assert not reply.get("next_cursor")
+            break
+        token = reply["next_cursor"]
+        assert token
+    assert len(paged) == len(full)
+    for got, want in zip(paged, full):
+        assert (got["time"], got["clock"], got["ordinal"]) == (
+            want["time"],
+            want["clock"],
+            want["ordinal"],
+        )
+        assert got["source"] == want["source"]
+    # A cursor must be rejected when the selection changes.
+    bad = {"id": "bad", "order": "time", "limit": 3, "cursor": token, "from": 1}
+    reply = rows(
+        run(binary, "session", archive, input_text=json.dumps(bad) + "\n").stdout
+    )[0]
+    assert "error" in reply
 
 
 def main():

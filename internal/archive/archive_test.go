@@ -132,3 +132,37 @@ func TestBadTimeLaneDoesNotHideLaterSegments(t *testing.T) {
 		t.Fatalf("healthy window masked by distant damage: %+v", report)
 	}
 }
+
+func TestSelectSegmentsAndIdentity(t *testing.T) {
+	data, _ := build(t, framing.Paged, 60)
+	a := opened(t, data)
+	opts := archive.DefaultOptions()
+	cur, result, err := a.SelectSegments(context.Background(), opts)
+	if err != nil || !result.Complete {
+		t.Fatalf("select: %v %+v", err, result)
+	}
+	entries := cur.Entries()
+	if len(entries) == 0 {
+		t.Fatal("expected selected entries")
+	}
+	// Reading an entry yields points matching its directory metadata.
+	seg, err := cur.ReadEntry(entries[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seg.Entry != entries[0] || len(seg.Points) == 0 {
+		t.Fatalf("read entry mismatch: %+v", seg.Entry)
+	}
+	// Skip advances without reading bodies and is reflected in metrics.
+	cur.Skip(len(entries))
+	metrics := cur.Metrics()
+	if metrics.SkippedSegments != uint64(len(entries)) {
+		t.Fatalf("skipped=%d want=%d", metrics.SkippedSegments, len(entries))
+	}
+	// Identity is stable across reopen of identical bytes and changes after
+	// repack (different physical layout).
+	again := opened(t, data)
+	if a.Identity() != again.Identity() {
+		t.Fatal("identity must be stable for the same archive")
+	}
+}

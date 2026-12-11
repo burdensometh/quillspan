@@ -88,6 +88,10 @@ func (w *walk) step(at int64, emit func(Segment) error) (next int64, done bool, 
 	w.lastID = header.ID
 	w.frames++
 	w.result.VisitedSegments++
+	if w.opts.SkipPhysical != nil && w.opts.SkipPhysical(at, header.ID) {
+		w.result.SkippedSegments++
+		return next, false, nil
+	}
 	segment, err := w.archive.readSegment(w.session, at, header)
 	if err != nil {
 		if isStop(err) {

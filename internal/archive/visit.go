@@ -48,6 +48,13 @@ type Options struct {
 	ReadLimit    uint64
 	ScanLimit    int64
 	RequireIndex bool
+	// Skip, when non-nil, reports directory entries already consumed by an
+	// earlier resume batch. Skipped entries are never decoded, so their
+	// segment bodies are not read.
+	Skip func(index.Entry) bool
+	// SkipPhysical mirrors Skip for the physical traversal, which has no
+	// directory entry. Only the validated envelope header has been read.
+	SkipPhysical func(offset int64, segment uint64) bool
 }
 
 func DefaultOptions() Options {
@@ -60,6 +67,7 @@ type Result struct {
 	PublishedSamples uint64          `json:"published_samples"`
 	VisitedSegments  uint64          `json:"visited_segments"`
 	SelectedSegments uint64          `json:"selected_segments"`
+	SkippedSegments  uint64          `json:"skipped_segments,omitempty"`
 	Issues           []Issue         `json:"issues,omitempty"`
 	SuppressedIssues uint64          `json:"suppressed_issues,omitempty"`
 	IO               framing.Metrics `json:"io"`
@@ -139,18 +147,12 @@ func (a *Archive) visitIndexed(session *framing.Session, opts Options, r *Result
 		if err := session.Check(); err != nil {
 			return err
 		}
+		if opts.Skip != nil && opts.Skip(expected) {
+			r.SkippedSegments++
+			continue
+		}
 		r.VisitedSegments++
-		header, err := session.ReadFrameHeader(expected.Offset, expected.End())
-		if err == nil && (header.Kind != framing.RoleData || header.ID != expected.ID || header.Total() != int64(expected.Bytes)) {
-			err = errors.New("data envelope differs from selected directory entry")
-		}
-		var segment Segment
-		if err == nil {
-			segment, err = a.readSegment(session, expected.Offset, header)
-		}
-		if err == nil && segment.Entry != expected {
-			err = errors.New("reconstructed segment differs from selected directory entry")
-		}
+		segment, err := a.readChecked(session, expected)
 		if err != nil {
 			if isStop(err) {
 				return err
@@ -165,6 +167,23 @@ func (a *Archive) visitIndexed(session *framing.Session, opts Options, r *Result
 		}
 	}
 	return session.Check()
+}
+
+// readChecked opens one directory-selected segment, verifying its envelope and
+// reconstructing its entry before returning the decoded points.
+func (a *Archive) readChecked(session *framing.Session, expected index.Entry) (Segment, error) {
+	header, err := session.ReadFrameHeader(expected.Offset, expected.End())
+	if err == nil && (header.Kind != framing.RoleData || header.ID != expected.ID || header.Total() != int64(expected.Bytes)) {
+		err = errors.New("data envelope differs from selected directory entry")
+	}
+	var segment Segment
+	if err == nil {
+		segment, err = a.readSegment(session, expected.Offset, header)
+	}
+	if err == nil && segment.Entry != expected {
+		err = errors.New("reconstructed segment differs from selected directory entry")
+	}
+	return segment, err
 }
 
 func (a *Archive) readSegment(session *framing.Session, offset int64, h framing.FrameHeader) (Segment, error) {

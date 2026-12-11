@@ -28,13 +28,18 @@ type request struct {
 	Physical bool        `json:"physical,omitempty"`
 	Order    query.Order `json:"order,omitempty"`
 	Limit    *int        `json:"limit,omitempty"`
+	// Cursor is a pointer so an explicit empty string (start a resumable
+	// sequence) is distinguishable from the field being omitted (one-shot read).
+	Cursor *string `json:"cursor,omitempty"`
 }
 
 type response struct {
-	ID     string        `json:"id"`
-	Error  string        `json:"error,omitempty"`
-	Result *query.Report `json:"result,omitempty"`
-	Rows   []query.Row   `json:"rows,omitempty"`
+	ID         string        `json:"id"`
+	Error      string        `json:"error,omitempty"`
+	Result     *query.Report `json:"result,omitempty"`
+	Rows       []query.Row   `json:"rows,omitempty"`
+	Done       bool          `json:"done,omitempty"`
+	NextCursor string        `json:"next_cursor,omitempty"`
 }
 
 func (a application) session(ctx context.Context, args []string) (int, error) {
@@ -133,6 +138,9 @@ func serve(ctx context.Context, a *archive.Archive, req request, rows int, budge
 		out.Error = err.Error()
 		return out
 	}
+	if req.Cursor != nil {
+		return servePage(ctx, a, req, sel, out)
+	}
 	report, err := query.Read(ctx, a, sel, func(p model.Point) error {
 		out.Rows = append(out.Rows, query.NewRow(p))
 		return nil
@@ -140,6 +148,24 @@ func serve(ctx context.Context, a *archive.Archive, req request, rows int, budge
 	out.Result = &report
 	if err != nil {
 		out.Error = err.Error()
+		return out
 	}
+	out.Done = true
+	return out
+}
+
+func servePage(ctx context.Context, a *archive.Archive, req request, sel query.Selection, out response) response {
+	page, err := query.Page(ctx, a, sel, *req.Cursor, func(p model.Point) error {
+		out.Rows = append(out.Rows, query.NewRow(p))
+		return nil
+	})
+	report := page.Report
+	out.Result = &report
+	if err != nil {
+		out.Error = err.Error()
+		return out
+	}
+	out.Done = page.Done
+	out.NextCursor = page.NextCursor
 	return out
 }
