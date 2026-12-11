@@ -13,6 +13,7 @@ import (
 )
 
 type Archive struct {
+	path        string
 	file        *os.File
 	source      framing.Source
 	head        framing.Header
@@ -59,7 +60,21 @@ func Open(path string) (*Archive, error) {
 		return nil, err
 	}
 	reader.file = file
+	reader.path = path
 	return reader, nil
+}
+
+// Path returns the filesystem path of an archive opened with Open, or empty
+// for an in-memory reader opened through OpenReader.
+func (a *Archive) Path() string {
+	return a.path
+}
+
+// SetPath records the filesystem location used to resolve a bit-index sidecar.
+// It is intended for callers that built an archive via OpenReader but still
+// keep a corresponding file on disk.
+func (a *Archive) SetPath(path string) {
+	a.path = path
 }
 
 func OpenReader(reader io.ReaderAt, size int64) (*Archive, error) {

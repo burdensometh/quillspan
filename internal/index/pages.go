@@ -201,6 +201,50 @@ func (d Directory) Pages() []Page {
 	return out
 }
 
+// EntriesForIDs returns entries for the named segment ids, reading only the
+// leaves that cover them. A flat directory filters its in-memory list. The
+// returned entries stay in ascending segment-id order.
+func (d Directory) EntriesForIDs(session *framing.Session, cat model.Catalog, ids map[uint64]struct{}) ([]Entry, Work, error) {
+	if d.flat != nil {
+		work := Work{EntriesConsidered: uint64(len(d.flat))}
+		out := make([]Entry, 0, len(ids))
+		for _, e := range d.flat {
+			if _, wanted := ids[e.ID]; wanted {
+				out = append(out, e)
+			}
+		}
+		return out, work, nil
+	}
+	work := Work{PagesConsidered: uint64(len(d.pages))}
+	out := make([]Entry, 0, len(ids))
+	for i, page := range d.pages {
+		first := page.FirstID
+		last := first + uint64(page.Count) - 1
+		pageWanted := false
+		for id := range ids {
+			if first <= id && id <= last {
+				pageWanted = true
+				break
+			}
+		}
+		if !pageWanted {
+			continue
+		}
+		work.PagesRead++
+		entries, err := d.readLeaf(session, i, cat)
+		if err != nil {
+			return nil, work, &PageError{Page: i + 1, Offset: page.Offset, Err: err}
+		}
+		for _, e := range entries {
+			work.EntriesConsidered++
+			if _, wanted := ids[e.ID]; wanted {
+				out = append(out, e)
+			}
+		}
+	}
+	return out, work, nil
+}
+
 func (d Directory) readLeaf(session *framing.Session, i int, cat model.Catalog) ([]Entry, error) {
 	page := d.pages[i]
 	header, err := session.ReadFrameHeader(page.Offset, page.Offset+int64(page.Bytes))

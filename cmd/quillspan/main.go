@@ -55,6 +55,8 @@ func (a application) run(ctx context.Context, args []string) int {
 		"session":     a.session,
 		"fingerprint": a.fingerprint,
 		"cadence":     a.cadence,
+		"locate":      a.locate,
+		"bitindex":    a.bitindex,
 	}
 	if args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
 		a.help(a.out)
@@ -99,6 +101,8 @@ Commands:
   session   Reuse one open archive for JSON Lines window requests
   fingerprint  Hash each clock's complete selected sample stream
   cadence   Report observed gaps, repeated times and skipped ordinals
+  locate    Find points by exact binary64 bit pattern via a bit index
+  bitindex  Build or inspect the per-segment bit-pattern sidecar index
 Use quillspan COMMAND -h for flags. Times are signed integer nanoseconds.`)
 }
 

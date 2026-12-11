@@ -81,6 +81,35 @@ def smoke(binary, root):
     assert [r["id"] for r in session] == ["signed-zero", "mistake", "retry"]
     assert session[0]["rows"][0]["bits"] == "8000000000000000"
     assert "error" in session[1] and session[2]["rows"][0]["ordinal"] == 3
+    for archive in (old, new):
+        index_info = json.loads(run(binary, "bitindex", "-build", archive).stdout)
+        assert index_info["index"]["segments"] == 4, index_info
+        # Exact negative zero: distinct from positive zero and from the NaNs.
+        found = run(binary, "locate", "-bits", "8000000000000000", archive)
+        located = rows(found.stdout)
+        assert len(located) == 1 and located[0]["ordinal"] == 5 and located[0]["class"] == "negative-zero"
+        report = json.loads(found.stderr)
+        assert report["strategy"] == "bitindex" and report["total_segments"] == 4
+        assert report["candidate_segments"] == 1 and report["io"]["data_bodies"] == 1, report
+        # Positive zero and each NaN payload are independent lookups.
+        plus_zero = rows(run(binary, "locate", "-bits", "0000000000000000", archive).stdout)
+        assert [r["ordinal"] for r in plus_zero] == [4]
+        nan_a = rows(run(binary, "locate", "-bits", "7ff8000000000111", archive).stdout)
+        nan_b = rows(run(binary, "locate", "-bits", "7ff0000000000029", archive).stdout)
+        assert [r["ordinal"] for r in nan_a] == [0] and [r["ordinal"] for r in nan_b] == [2]
+        # Multiple patterns in one request.
+        multi = rows(run(binary, "locate", "-bits", "8000000000000000,7ff0000000000000", archive).stdout)
+        assert sorted(r["bits"] for r in multi) == ["7ff0000000000000", "8000000000000000"]
+        # Every emitted row carries clock, ordinal and in-segment position.
+        row = located[0]
+        assert row["clock"] == 1 and row["ordinal"] == 5
+        assert {"offset", "segment", "row"} <= set(row["source"])
+        # Physical fallback reads every segment and returns the same rows.
+        fallback = run(binary, "locate", "-build-index=false", "-bits", "8000000000000000", archive)
+        physical_report = json.loads(fallback.stderr)
+        assert physical_report["strategy"] == "physical"
+        assert physical_report["visited_segments"] == 4 and physical_report["io"]["data_bodies"] == 4
+        assert rows(fallback.stdout) == located
     return {"status": "public smoke passed", "revisions": [1, 2], "rows": 8, "window_rows": 5}
 
 

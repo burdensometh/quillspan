@@ -71,3 +71,24 @@ A flat or leaf payload starts with a uint32 entry count, uint16 entry width 64, 
 v1 stores the entire entry list. v2 leaves store at most 64 entries each, full except for the final leaf. The v2 root starts with uint32 page count, uint16 descriptor width 40 and uint16 clock bound width 36. Each page descriptor consists of uint64 envelope offset, uint32 frame bytes, uint16 entry count, uint16 count of clock bounds, uint64 first and end sample addresses (end exclusive), and uint64 first segment ID. The descriptor is followed by the clock bounds. Each clock bound consists of uint32 clock ID, two int64 inclusive projected time bounds and two uint64 inclusive ordinal bounds. Bounds within a page are ordered by clock ID. Pages and their covered sample regions are contiguous. The root covers the whole data region in physical sequence.
 
 A directory hit gives a candidate physical location. After decoding the selected segment, the reader independently checks its clock, position, sample count, ordinal bounds and projected endpoints against the entry. A physical traversal can establish extent even when the root cannot be used. A CRC distinguishes corruption from structural validity. It does not identify all out-of-band changes to an archive.
+
+## Bit-pattern sidecar
+
+Exact bit-pattern lookup uses an optional sidecar file named by appending `.bitindex` to the archive path. The archive itself is unchanged, so an archive sealed before this feature existed can gain an index without repacking. All integers are little-endian and checksums use CRC-32C. The sidecar begins with a 48-byte header:
+
+| Offset | Contents |
+| --- | --- |
+| 0 | 8 bytes ASCII QSPBIDX1 |
+| 8 | uint32 format version, currently 1 |
+| 12 | uint32 segment record count |
+| 16 | uint32 global pattern dictionary count |
+| 20 | uint64 archive size in bytes |
+| 28 | uint32 archive data-end offset |
+| 32 | uint32 archive segment count |
+| 36 | CRC-32C of the preceding 36 header bytes |
+| 40 | CRC-32C of the whole body |
+| 44 | four reserved zero bytes |
+
+The body is three contiguous regions. First, one fixed 36-byte record per data segment in ascending segment order: uint64 segment ID, uint64 envelope byte offset, uint32 frame bytes including envelope, uint32 clock ID, uint32 sample count, uint32 local pattern-id count, uint8 flags and three reserved bytes. Flag bit 0 marks an overflow segment that carried more distinct representations than are recorded; such a segment stores no id list and remains a candidate for every lookup. Flag bit 1 marks a missing segment that could not be decoded when the sidecar was built; it likewise stores no id list and is a mandatory candidate because its value inventory is unknown. Second, the segment-local pattern-id lists packed back-to-back as uint32 dictionary ids, in the same segment order and empty for overflow or missing records. Third, the global dictionary of 12-byte entries, each a uint32 dictionary id followed by the raw uint64 binary64 representation. Signed zeros and distinct NaN payloads are separate dictionary entries because the stored value is the complete bit pattern.
+
+The archive size, data end and segment count bind a sidecar to exactly one archive; a mismatch rejects it. The body and header CRCs detect truncation and tampering. The sidecar only narrows which segments are read: every candidate segment is still decoded and its points matched independently, so a correct sidecar cannot fabricate a hit, and a rejected or missing sidecar falls back to a full physical traversal.
