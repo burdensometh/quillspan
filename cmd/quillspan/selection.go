@@ -154,10 +154,19 @@ func (a application) measure(ctx context.Context, args []string) (int, error) {
 func (a application) envelope(ctx context.Context, args []string) (int, error) {
 	f := a.flags("envelope", "-width NANOS [flags] ARCHIVE")
 	read := scanFlags(f)
-	width := f.Uint64("width", 0, "width of each bucket anchored at from")
+	width := f.Uint64("width", 0, "width of each fixed bucket in shared nanoseconds")
+	originValue := int64(0)
+	f.Int64Var(&originValue, "origin", 0, "fixed bucket time origin in shared nanoseconds; the same origin lets adjacent windows align and merge (default: -from, anchoring at the window start)")
+	f.Int64Var(&originValue, "anchor", 0, "alias for -origin")
 	if err := parse(f, args, 1); err != nil {
 		return exitUsage, err
 	}
+	originSet := false
+	f.Visit(func(fl *flag.Flag) {
+		if fl.Name == "origin" || fl.Name == "anchor" {
+			originSet = true
+		}
+	})
 	if read.first == math.MinInt64 && read.last == math.MaxInt64 {
 		return exitUsage, errors.New("envelope requires an explicit bounded window")
 	}
@@ -170,7 +179,9 @@ func (a application) envelope(ctx context.Context, args []string) (int, error) {
 	if err != nil {
 		return exitUsage, err
 	}
-	reply, err := query.Envelope(ctx, opened, query.BucketOptions{Selection: options, Width: *width})
+	reply, err := query.Envelope(ctx, opened, query.BucketOptions{
+		Selection: options, Width: *width, Origin: originValue, OriginSet: originSet,
+	})
 	if err = errors.Join(err, writeJSON(a.out, reply)); err != nil {
 		return 0, err
 	}

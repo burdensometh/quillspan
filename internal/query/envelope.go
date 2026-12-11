@@ -13,14 +13,22 @@ import (
 
 const MaxBuckets = 65536
 
+// BucketOptions selects the points and the fixed bucket lattice.
+//
+// When OriginSet is false the lattice is anchored at the selection window's
+// First instant, preserving the historical per-window behaviour. Callers that
+// split one span into adjacent windows must set the same explicit Origin on
+// every run so the seam buckets share an identity and can be merged.
 type BucketOptions struct {
 	Selection archive.Options
 	Width     uint64
+	Origin    int64
+	OriginSet bool
 }
 
 type Bucket struct {
 	Clock         uint32 `json:"clock"`
-	Index         uint64 `json:"index"`
+	Index         int64  `json:"index"`
 	Start         int64  `json:"start"`
 	End           int64  `json:"end"`
 	Count         uint64 `json:"count"`
@@ -33,14 +41,23 @@ type Bucket struct {
 	Max           *Row   `json:"max,omitempty"`
 }
 
+// WindowSpan is the inclusive shared-time window a report was computed for.
+type WindowSpan struct {
+	From int64 `json:"from"`
+	To   int64 `json:"to"`
+}
+
 type Buckets struct {
+	Origin  int64          `json:"origin"`
+	Width   uint64         `json:"width"`
+	Window  WindowSpan     `json:"window"`
 	Scan    archive.Result `json:"scan"`
 	Buckets []Bucket       `json:"buckets"`
 }
 
 type bucketKey struct {
-	number uint64
-	clock  uint32
+	clock uint32
+	start int64
 }
 
 type edge struct {
@@ -66,20 +83,36 @@ func Envelope(ctx context.Context, a *archive.Archive, options BucketOptions) (B
 	if err := window.Validate(); err != nil {
 		return output, err
 	}
+	origin := window.First
+	if options.OriginSet {
+		origin = options.Origin
+	}
+	grid := Grid{Origin: origin, Width: options.Width}
+	output.Origin = origin
+	output.Width = options.Width
+	output.Window = WindowSpan{From: window.First, To: window.Last}
+
 	buckets := make(map[bucketKey]*aggregate)
 	var err error
 	output.Scan, err = a.Visit(ctx, options.Selection, func(s archive.Segment) error {
 		for _, point := range s.Points {
-			position := model.Span(window.First, point.Time)
-			key := bucketKey{number: position / options.Width, clock: point.Clock}
+			index, start, coordErr := grid.coordinate(point.Time)
+			if coordErr != nil {
+				return coordErr
+			}
+			key := bucketKey{clock: point.Clock, start: start}
 			entry := buckets[key]
 			if entry == nil {
 				if len(buckets) >= MaxBuckets {
 					return fmt.Errorf("bucket count exceeds %d", MaxBuckets)
 				}
-				entry, err = newBucket(key, window, options.Width, point)
-				if err != nil {
-					return err
+				entry = &aggregate{
+					out: Bucket{
+						Clock: key.clock, Index: index,
+						Start: start, End: grid.endTime(start),
+					},
+					first: point,
+					last:  point,
 				}
 				buckets[key] = entry
 			}
@@ -91,35 +124,28 @@ func Envelope(ctx context.Context, a *archive.Archive, options BucketOptions) (B
 		return output, err
 	}
 	keys := slices.Collect(maps.Keys(buckets))
-	slices.SortFunc(keys, func(a, b bucketKey) int {
-		switch {
-		case a.number < b.number || a.number == b.number && a.clock < b.clock:
-			return -1
-		case a == b:
-			return 0
-		default:
-			return 1
-		}
-	})
+	slices.SortFunc(keys, compareBucketKey)
 	output.Buckets = make([]Bucket, 0, len(keys))
 	for _, key := range keys {
-		entry := buckets[key]
-		output.Buckets = append(output.Buckets, entry.finish())
+		output.Buckets = append(output.Buckets, buckets[key].finish())
 	}
 	return output, nil
 }
 
-func newBucket(key bucketKey, window model.Window, width uint64, point model.Point) (*aggregate, error) {
-	delta := key.number * width
-	start, ok := model.AddTick(window.First, delta)
-	if !ok || start > window.Last {
-		return nil, errors.New("bucket start cannot be represented")
+func compareBucketKey(a, b bucketKey) int {
+	if a.start != b.start {
+		if a.start < b.start {
+			return -1
+		}
+		return 1
 	}
-	end, ok := model.AddTick(start, min(width-1, model.Span(start, window.Last)))
-	if !ok {
-		return nil, errors.New("bucket end cannot be represented")
+	if a.clock != b.clock {
+		if a.clock < b.clock {
+			return -1
+		}
+		return 1
 	}
-	return &aggregate{out: Bucket{Clock: key.clock, Index: key.number, Start: start, End: end}, first: point, last: point}, nil
+	return 0
 }
 
 func (a *aggregate) add(p model.Point) {

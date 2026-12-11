@@ -41,20 +41,25 @@ func (a application) run(ctx context.Context, args []string) int {
 		return exitUsage
 	}
 	commands := map[string]operation{
-		"seal":        a.seal,
-		"info":        a.info,
-		"query":       a.query,
-		"export":      a.export,
-		"verify":      a.verify,
-		"segment":     a.segment,
-		"repack":      a.repack,
-		"compare":     a.compare,
-		"measure":     a.measure,
-		"envelope":    a.envelope,
-		"nearest":     a.nearest,
-		"session":     a.session,
-		"fingerprint": a.fingerprint,
-		"cadence":     a.cadence,
+		"seal":            a.seal,
+		"info":            a.info,
+		"query":           a.query,
+		"export":          a.export,
+		"verify":          a.verify,
+		"segment":         a.segment,
+		"repack":          a.repack,
+		"compare":         a.compare,
+		"measure":         a.measure,
+		"envelope":        a.envelope,
+		"envelope-merge":  a.envelopeMerge,
+		"merge":           a.envelopeMerge,
+		"merge-envelope":  a.envelopeMerge,
+		"merge-envelopes": a.envelopeMerge,
+		"envelopes-merge": a.envelopeMerge,
+		"nearest":         a.nearest,
+		"session":         a.session,
+		"fingerprint":     a.fingerprint,
+		"cadence":         a.cadence,
 	}
 	if args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
 		a.help(a.out)
@@ -95,6 +100,7 @@ Commands:
   compare   Compare original sample representations by clock name and ordinal
   measure   Cross-check an indexed window against a full physical traversal
   envelope  Compute samples and exact numeric extrema within time buckets
+  envelope-merge  Merge envelope JSON reports from adjacent fixed-origin windows and audit overlap/gaps
   nearest   Find before and after samples around a shared instant
   session   Reuse one open archive for JSON Lines window requests
   fingerprint  Hash each clock's complete selected sample stream
