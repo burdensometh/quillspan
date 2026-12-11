@@ -144,7 +144,7 @@ func (s *Session) ReadFrameHeader(offset, end int64) (FrameHeader, error) {
 }
 
 func (s *Session) Body(offset int64, h FrameHeader, maxBytes uint32) ([]byte, error) {
-	if h.Bytes == 0 || h.Bytes > MaxBody || h.Bytes > maxBytes {
+	if h.Bytes == 0 || h.Bytes > maxBytes || h.Bytes > RoleBodyLimit(h.Kind) {
 		return nil, &ReadError{Offset: offset, Stage: "frame limit", Err: errors.New("body outside role byte limit")}
 	}
 	at := offset + FrameBytes

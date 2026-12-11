@@ -2,13 +2,12 @@ package query
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"hash"
 
 	"quillspan/internal/archive"
+	"quillspan/internal/lineage"
 	"quillspan/internal/model"
 )
 
@@ -42,7 +41,7 @@ func Digest(ctx context.Context, a *archive.Archive, opts archive.Options) (Fing
 	clockStates := make(map[uint32]*digestState)
 	for _, clock := range a.Catalog().Clocks() {
 		if opts.Filter.AcceptClock(clock.ID) {
-			clockStates[clock.ID] = &digestState{hash: clockHash(clock)}
+			clockStates[clock.ID] = &digestState{hash: lineage.ClockHash(clock)}
 		}
 	}
 	var err error
@@ -57,7 +56,7 @@ func Digest(ctx context.Context, a *archive.Archive, opts archive.Options) (Fing
 			}
 			state.counter++
 			state.last = point
-			identityHash(state.hash, point)
+			lineage.WriteIdentity(state.hash, point)
 		}
 		return nil
 	})
@@ -79,25 +78,4 @@ func Digest(ctx context.Context, a *archive.Archive, opts archive.Options) (Fing
 		result.Clocks = append(result.Clocks, r)
 	}
 	return result, nil
-}
-
-func clockHash(clock model.Clock) hash.Hash {
-	digest := sha256.New()
-	var prefix [22]byte
-	copy(prefix[:4], "QSC1")
-	binary.LittleEndian.PutUint64(prefix[4:], uint64(clock.Origin))
-	binary.LittleEndian.PutUint64(prefix[12:], clock.Step)
-	binary.LittleEndian.PutUint16(prefix[20:], uint16(len(clock.Name)))
-	_, _ = digest.Write(prefix[:])
-	_, _ = digest.Write([]byte(clock.Name))
-	return digest
-}
-
-func identityHash(digest hash.Hash, p model.Point) {
-	var data [32]byte
-	binary.LittleEndian.PutUint64(data[:], p.Ordinal)
-	binary.LittleEndian.PutUint64(data[8:], uint64(p.Tick))
-	binary.LittleEndian.PutUint64(data[16:], uint64(p.Time))
-	binary.LittleEndian.PutUint64(data[24:], p.Bits)
-	_, _ = digest.Write(data[:])
 }

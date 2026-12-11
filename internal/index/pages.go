@@ -158,7 +158,10 @@ func Load(session *framing.Session, footer framing.Footer, start, end int64, cat
 	if err != nil {
 		return Directory{}, err
 	}
-	if header.Total() != end-footer.Root {
+	// The directory terminator normally touches the footer exactly. A
+	// lineage frame may sit between the terminator and the footer, so the
+	// terminator may end before `end`; it must never extend past it.
+	if header.Total() > end-footer.Root {
 		return Directory{}, errors.New("directory terminator does not meet footer")
 	}
 	switch footer.Version {
@@ -271,18 +274,20 @@ func (d Directory) Select(session *framing.Session, cat model.Catalog, filter mo
 	return picked, work, nil
 }
 
-func Write(writer *framing.Writer, version byte, entries []Entry) error {
-	dataEnd := writer.Position()
+// WriteDirectory emits the flat frame or the leaf/root page frames but does
+// not emit the EOF footer. It returns the directory root/flat address and the
+// exclusive end of the sample region, allowing callers to append a trailer
+// frame (for example a lineage record) before writing the footer.
+func WriteDirectory(writer *framing.Writer, version byte, entries []Entry) (root int64, dataEnd int64, err error) {
+	dataEnd = writer.Position()
 	if len(entries) > framing.MaxSegments {
-		return errors.New("directory exceeds segment limit")
+		return 0, 0, errors.New("directory exceeds segment limit")
 	}
-	var root int64
 	switch version {
 	case framing.Legacy:
-		var err error
 		root, _, err = writer.Frame(framing.RoleFlat, 0, encodeEntries(entries))
 		if err != nil {
-			return err
+			return 0, 0, err
 		}
 	case framing.Paged:
 		pages := make([]Page, 0, (len(entries)+LeafEntries-1)/LeafEntries)
@@ -290,7 +295,7 @@ func Write(writer *framing.Writer, version byte, entries []Entry) error {
 			batch := entries[start:min(start+LeafEntries, len(entries))]
 			at, header, err := writer.Frame(framing.RoleLeaf, uint64(len(pages)+1), encodeEntries(batch))
 			if err != nil {
-				return err
+				return 0, 0, err
 			}
 			pages = append(pages, Page{
 				Offset: at, Bytes: uint32(header.Total()), Count: uint32(len(batch)),
@@ -298,16 +303,29 @@ func Write(writer *framing.Writer, version byte, entries []Entry) error {
 				FirstID: batch[0].ID, Clocks: summarize(batch),
 			})
 		}
-		var err error
 		root, _, err = writer.Frame(framing.RoleRoot, 0, encodePages(pages))
 		if err != nil {
-			return err
+			return 0, 0, err
 		}
 	default:
-		return errors.New("cannot write unknown directory revision")
+		return 0, 0, errors.New("cannot write unknown directory revision")
 	}
+	return root, dataEnd, nil
+}
+
+// WriteDirectoryFooter emits the EOF footer for a directory produced by
+// WriteDirectory, optionally after trailer frames have been appended.
+func WriteDirectoryFooter(writer *framing.Writer, version byte, root, dataEnd int64, segments int) error {
 	return writer.Footer(framing.Footer{
 		Version: version, Root: root, DataEnd: dataEnd, ArchiveBytes: writer.Position() + framing.FooterBytes,
-		Segments: uint32(len(entries)),
+		Segments: uint32(segments),
 	})
+}
+
+func Write(writer *framing.Writer, version byte, entries []Entry) error {
+	root, dataEnd, err := WriteDirectory(writer, version, entries)
+	if err != nil {
+		return err
+	}
+	return WriteDirectoryFooter(writer, version, root, dataEnd, len(entries))
 }

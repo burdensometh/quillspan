@@ -52,8 +52,9 @@ func (w *Writer) Header(version byte, catalog []byte) error {
 
 func (w *Writer) Frame(kind byte, id uint64, body []byte) (int64, FrameHeader, error) {
 	at := w.offset
-	if at < HeaderBytes || len(body) == 0 || len(body) > MaxBody ||
-		kind < RoleData || kind > RoleRoot || (kind == RoleData || kind == RoleLeaf) != (id != 0) {
+	limit := RoleBodyLimit(kind)
+	if at < HeaderBytes || len(body) == 0 || len(body) > int(limit) ||
+		kind < RoleData || kind > RoleLineage || (kind == RoleData || kind == RoleLeaf) != (id != 0) {
 		return at, FrameHeader{}, errors.New("cannot emit frame with invalid header")
 	}
 	h := FrameHeader{Kind: kind, ID: id, Bytes: uint32(len(body)), CRC: Checksum(body)}

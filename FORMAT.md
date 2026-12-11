@@ -20,16 +20,16 @@ Catalog bytes start immediately after the header. They contain a uint16 count fo
 | Offset | Frame envelope (32 bytes) |
 | --- | --- |
 | 0 | 4 bytes ASCII QSPF |
-| 4 | one-byte role (data 1, flat 2, leaf 3, root 4) |
+| 4 | one-byte role (data 1, flat 2, leaf 3, root 4, lineage 5) |
 | 5 | envelope revision 1 |
 | 6 | two reserved bytes |
 | 8 | uint32 payload bytes |
 | 12 | uint32 payload CRC |
-| 16 | uint64 segment or page sequence (one-based), zero for the flat and root roles |
+| 16 | uint64 segment or page sequence (one-based), zero for the flat, root and lineage roles |
 | 24 | four reserved bytes |
 | 28 | CRC of preceding 28 bytes |
 
-The payload follows the envelope. The envelope and payload checksums are independent. Archive data IDs start at 1, increasing by one each physical frame. The v1 sample region is followed by one flat frame. The v2 sample region is followed by zero or more leaf frames and one root frame. The root or flat frame touches the 48-byte EOF footer.
+The payload follows the envelope. The envelope and payload checksums are independent. Archive data IDs start at 1, increasing by one each physical frame. The v1 sample region is followed by one flat frame. The v2 sample region is followed by zero or more leaf frames and one root frame. The root or flat frame normally touches the 48-byte EOF footer. A lineage frame (role 5, sequence zero) may instead sit between the directory terminator and the footer; the footer still addresses the flat/root frame, and `archive size` in the footer covers the lineage frame and footer. The lineage payload is a JSON document (see below) and may be up to 256 MiB; all other role bodies are bounded by the 4 MiB envelope limit.
 
 | Offset | EOF footer (48 bytes) |
 | --- | --- |
@@ -71,3 +71,16 @@ A flat or leaf payload starts with a uint32 entry count, uint16 entry width 64, 
 v1 stores the entire entry list. v2 leaves store at most 64 entries each, full except for the final leaf. The v2 root starts with uint32 page count, uint16 descriptor width 40 and uint16 clock bound width 36. Each page descriptor consists of uint64 envelope offset, uint32 frame bytes, uint16 entry count, uint16 count of clock bounds, uint64 first and end sample addresses (end exclusive), and uint64 first segment ID. The descriptor is followed by the clock bounds. Each clock bound consists of uint32 clock ID, two int64 inclusive projected time bounds and two uint64 inclusive ordinal bounds. Bounds within a page are ordered by clock ID. Pages and their covered sample regions are contiguous. The root covers the whole data region in physical sequence.
 
 A directory hit gives a candidate physical location. After decoding the selected segment, the reader independently checks its clock, position, sample count, ordinal bounds and projected endpoints against the entry. A physical traversal can establish extent even when the root cannot be used. A CRC distinguishes corruption from structural validity. It does not identify all out-of-band changes to an archive.
+
+## Lineage provenance
+
+`repack -lineage MAP.json` (aliases `-source-map`, `-lineage-path`, `-map`, `-provenance`; `-with-lineage` chooses `OUTPUT.lineage.json`) writes a bidirectional source map and embeds the same document as the optional role-5 lineage frame described above. The JSON sidecar is the durable "source information" artifact; the embedded frame lets a recipient resolve mappings from the new archive alone. Both artifacts are staged in their destination directories and renamed into place only after the archive is fully produced, so a failed repack leaves any previous archive and map untouched.
+
+The document is UTF-8 JSON with discriminator `kind: "quillspan-lineage"` and `version: 1`:
+
+- `source`: `path` (the source path as supplied), `sha256` and `size` of the exact source file bytes, `revision`, the full clock `catalog`, and `fingerprints`: one `{clock, sha256, samples}` per clock using the same QSC1 prefix and 32-byte identity stream as `fingerprint` over the whole source (not just the cropped selection).
+- `derived`: output `path`, `revision`, `segments`, and (sidecar only) the published archive `sha256` and `size`.
+- `crop`: the applied selection as inclusive `from`/`to` projected-time bounds, sorted `clocks` ids, optional `ordinals: {first,last}`, and `selected_catalog`/`allow_gaps` flags. The default selection is the full signed-64 time range and every clock.
+- `records`: one object per retained sample in derived physical flush order: `clock`, `clock_name`, `ordinal`, `tick`, `time`, hex `bits`, and `old`/`new` positions, each a `{offset, segment, row}` triple using the same coordinates as a query row's `source`. The old triple is the source segment envelope offset, source frame sequence and zero-based row; the new triple is assigned by the repack writer after regrouping and therefore differs whenever segments or rows move.
+
+The `trace` command (aliases `lineage`, `link`, `relink`, `provenance`, `map`, `origin`) reads the embedded document or `-map`/auto-discovered sidecar. With `DERIVED [SOURCE]` it verifies the candidate source against `source` (catalog equality, exact file SHA-256 and per-clock content fingerprints) and then independently decodes both archives at the mapped coordinates. A mismatch rejects the operation with status `source-mismatch` and process status 1. A query from an old coordinate whose point fails the recorded `crop` predicate answers `outside-crop` (status 0) with the live old row and the crop bounds; a retained point returns `matched` with both live rows and per-field correspondence checks. Without a selector, or with `-all`, it physically reads both archives and verifies every record (`verified` or `verification-failed`; status 3 when scans are incomplete or checks fail). A lookup with only the derived archive uses the record's stored witnesses for the old side and still verifies the live new-side point.

@@ -153,8 +153,23 @@ func (a application) repack(ctx context.Context, args []string) (int, error) {
 	build := buildFlags(f)
 	gaps := f.Bool("allow-gaps", false, "publish the recovered samples even when physical data are unreadable")
 	restrict := f.Bool("selected-catalog", false, "include only clocks selected for copying")
+	lineagePath := f.String("lineage", "", "write a bidirectional source map JSON at PATH and embed a copy in OUTPUT")
+	lineageMapAlias := f.String("source-map", "", "alias for -lineage")
+	lineagePathAlias := f.String("lineage-path", "", "alias for -lineage")
+	mapAlias := f.String("map", "", "alias for -lineage")
+	provenanceAlias := f.String("provenance", "", "alias for -lineage")
+	withLineage := f.Bool("with-lineage", false, "write the source map next to OUTPUT as OUTPUT.lineage.json")
 	if err := parse(f, args, 2); err != nil {
 		return exitUsage, err
+	}
+	mapPath := *lineagePath
+	for _, candidate := range []string{*lineageMapAlias, *lineagePathAlias, *mapAlias, *provenanceAlias} {
+		if mapPath == "" {
+			mapPath = candidate
+		}
+	}
+	if mapPath == "" && *withLineage {
+		mapPath = f.Arg(1) + ".lineage.json"
 	}
 	opened, err := archive.Open(f.Arg(0))
 	if err != nil {
@@ -173,7 +188,7 @@ func (a application) repack(ctx context.Context, args []string) (int, error) {
 		return exitUsage, err
 	}
 	report, err := opened.Repack(ctx, f.Arg(1), archive.RepackOptions{
-		Selection: sel, Write: out, AllowGaps: *gaps, UseSelectedClocks: *restrict,
+		Selection: sel, Write: out, AllowGaps: *gaps, UseSelectedClocks: *restrict, LineagePath: mapPath,
 	})
 	if output := writeJSON(a.out, report); output != nil {
 		return 0, output

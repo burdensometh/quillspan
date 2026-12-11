@@ -10,6 +10,7 @@ import (
 	"quillspan/internal/codec"
 	"quillspan/internal/framing"
 	"quillspan/internal/index"
+	"quillspan/internal/lineage"
 	"quillspan/internal/model"
 )
 
@@ -47,12 +48,19 @@ type WriteReceipt struct {
 	ValueBytes   uint64 `json:"value_bytes"`
 }
 
+type bufferedPoint struct {
+	sample model.Sample
+	// source is the physical position in the archive the point was copied
+	// from; zero for points imported from CSV.
+	source model.Position
+}
+
 type track struct {
 	clock  model.Clock
 	last   model.Sample
 	seen   bool
 	queued uint64
-	points []model.Sample
+	points []bufferedPoint
 }
 
 type Writer struct {
@@ -65,6 +73,13 @@ type Writer struct {
 	report   WriteReceipt
 	failure  error
 	finished bool
+	lineage  *lineage.Builder
+}
+
+// SetLineage attaches a provenance builder. Every flushed sample then records
+// its source position (if any) and its newly assigned physical position.
+func (w *Writer) SetLineage(builder *lineage.Builder) {
+	w.lineage = builder
 }
 
 func NewWriter(target io.Writer, cat model.Catalog, opts WriteOptions) (*Writer, error) {
@@ -89,17 +104,28 @@ func NewWriter(target io.Writer, cat model.Catalog, opts WriteOptions) (*Writer,
 }
 
 func (w *Writer) Add(sample model.Sample) error {
+	return w.addItem(bufferedPoint{sample: sample})
+}
+
+// AddPoint copies a decoded point together with its source physical position,
+// which the lineage map uses for the old-side coordinate.
+func (w *Writer) AddPoint(point model.Point) error {
+	return w.addItem(bufferedPoint{sample: point.Sample, source: point.Source})
+}
+
+func (w *Writer) addItem(item bufferedPoint) error {
 	if w.finished {
 		return errors.New("archive writer already finished")
 	}
 	if w.failure != nil {
 		return w.failure
 	}
-	w.failure = w.add(sample)
+	w.failure = w.add(item)
 	return w.failure
 }
 
-func (w *Writer) add(sample model.Sample) error {
+func (w *Writer) add(item bufferedPoint) error {
+	sample := item.sample
 	t, ok := w.tracks[sample.Clock]
 	if !ok {
 		return fmt.Errorf("sample %s uses an unknown clock", sample.Key())
@@ -117,7 +143,7 @@ func (w *Writer) add(sample model.Sample) error {
 	}
 	t.last = sample
 	t.seen = true
-	t.points = append(t.points, sample)
+	t.points = append(t.points, item)
 	w.report.Samples++
 	w.buffered++
 	if len(t.points) == w.options.SegmentSamples {
@@ -152,7 +178,11 @@ func (w *Writer) flush(t *track) error {
 	if len(w.entries) >= framing.MaxSegments {
 		return errors.New("archive segment count exhausted")
 	}
-	body, layout, err := codec.Encode(t.points, w.options.Policy)
+	samples := make([]model.Sample, len(t.points))
+	for i, item := range t.points {
+		samples[i] = item.sample
+	}
+	body, layout, err := codec.Encode(samples, w.options.Policy)
 	if err != nil {
 		return err
 	}
@@ -164,6 +194,27 @@ func (w *Writer) flush(t *track) error {
 	entry, err := index.NewEntry(at, h, layout.Summary, t.clock)
 	if err != nil {
 		return err
+	}
+	if w.lineage != nil {
+		for row, item := range t.points {
+			projected, perr := t.clock.Project(item.sample.Tick)
+			if perr != nil {
+				return fmt.Errorf("lineage time for %s: %w", item.sample.Key(), perr)
+			}
+			rec := lineage.Record{
+				Clock:     item.sample.Clock,
+				ClockName: t.clock.Name,
+				Ordinal:   item.sample.Ordinal,
+				Tick:      item.sample.Tick,
+				Time:      projected,
+				Bits:      model.HexBits(item.sample.Bits),
+				Old:       item.source,
+				New:       model.Position{Offset: at, Segment: id, Row: uint32(row)},
+			}
+			if err := w.lineage.AddRecord(rec); err != nil {
+				return err
+			}
+		}
 	}
 	w.entries = append(w.entries, entry)
 	w.report.TimeBytes += uint64(layout.Widths[0])
@@ -208,7 +259,23 @@ func (w *Writer) finish() error {
 	}
 	w.report.Segments = len(w.entries)
 	w.report.DataBytes = w.wire.Position() - framing.HeaderBytes - int64(len(w.cat.Encode()))
-	if err := index.Write(w.wire, w.options.Version, w.entries); err != nil {
+	root, dataEnd, err := index.WriteDirectory(w.wire, w.options.Version, w.entries)
+	if err != nil {
+		return err
+	}
+	if w.lineage != nil {
+		doc := w.lineage.Document()
+		doc.Derived.Revision = w.options.Version
+		doc.Derived.Segments = len(w.entries)
+		body, err := lineage.EncodeFrame(doc)
+		if err != nil {
+			return err
+		}
+		if _, _, err := w.wire.Frame(framing.RoleLineage, 0, body); err != nil {
+			return err
+		}
+	}
+	if err := index.WriteDirectoryFooter(w.wire, w.options.Version, root, dataEnd, len(w.entries)); err != nil {
 		return err
 	}
 	w.report.ArchiveBytes = w.wire.Position()

@@ -2,6 +2,8 @@ package archive
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +11,7 @@ import (
 
 	"quillspan/internal/framing"
 	"quillspan/internal/index"
+	"quillspan/internal/lineage"
 	"quillspan/internal/model"
 )
 
@@ -21,6 +24,7 @@ type Archive struct {
 	catalog     model.Catalog
 	directory   index.Directory
 	directoryOK bool
+	lineage     *lineage.Document
 	initial     []Issue
 	openMetrics framing.Metrics
 }
@@ -35,8 +39,18 @@ type Information struct {
 	FooterUsable    bool            `json:"footer_usable"`
 	Segments        uint32          `json:"segments"`
 	Clocks          []model.Clock   `json:"clocks"`
+	Lineage         *LineageInfo    `json:"lineage,omitempty"`
 	Issues          []Issue         `json:"issues,omitempty"`
 	OpenWork        framing.Metrics `json:"open_work"`
+}
+
+// LineageInfo is the compact view of an embedded provenance document.
+type LineageInfo struct {
+	Kind         string `json:"kind"`
+	Version      int    `json:"version"`
+	Records      int    `json:"records"`
+	SourceSHA256 string `json:"source_sha256,omitempty"`
+	SourcePath   string `json:"source_path,omitempty"`
 }
 
 func Open(path string) (*Archive, error) {
@@ -88,10 +102,73 @@ func OpenReader(reader io.ReaderAt, size int64) (*Archive, error) {
 			a.initial = append(a.initial, newIssue(footer.Root, 0, "directory", err, false))
 		} else {
 			a.directoryOK = true
+			a.loadLineage(session, size)
 		}
 	}
 	a.openMetrics = session.Metrics()
 	return a, nil
+}
+
+// loadLineage looks for an optional role-5 lineage frame immediately after the
+// directory terminator and before the EOF footer. Absence is normal for
+// archives written before the lineage feature.
+func (a *Archive) loadLineage(session *framing.Session, size int64) {
+	footerStart := size - framing.FooterBytes
+	terminator, err := session.ReadFrameHeader(a.footer.Root, footerStart)
+	if err != nil {
+		return
+	}
+	trailerAt := a.footer.Root + terminator.Total()
+	if trailerAt >= footerStart {
+		return
+	}
+	header, err := session.ReadFrameHeader(trailerAt, footerStart)
+	if err != nil || header.Kind != framing.RoleLineage || header.ID != 0 {
+		return
+	}
+	body, err := session.Body(trailerAt, header, framing.RoleBodyLimit(framing.RoleLineage))
+	if err != nil {
+		a.initial = append(a.initial, newIssue(trailerAt, 0, "lineage", err, false))
+		return
+	}
+	doc, err := lineage.DecodeFrame(body)
+	if err != nil {
+		a.initial = append(a.initial, newIssue(trailerAt, 0, "lineage", err, false))
+		return
+	}
+	a.lineage = doc
+}
+
+// Lineage returns the embedded provenance document, or nil for an archive
+// without a lineage frame.
+func (a *Archive) Lineage() *lineage.Document { return a.lineage }
+
+// FileIdentity returns the SHA-256 and size of the backing regular file. It
+// returns ok=false for archives opened from an in-memory ReaderAt. Reads use
+// ReadAt, so seeking to the start and restoring the offset does not affect
+// archive sessions.
+func (a *Archive) FileIdentity() (sha256Hex string, size int64, ok bool) {
+	if a.file == nil {
+		return "", 0, false
+	}
+	if _, err := a.file.Seek(0, io.SeekStart); err != nil {
+		return "", 0, false
+	}
+	digest := sha256.New()
+	n, err := io.Copy(digest, a.file)
+	_, _ = a.file.Seek(0, io.SeekStart)
+	if err != nil {
+		return "", 0, false
+	}
+	return hex.EncodeToString(digest.Sum(nil)), n, true
+}
+
+// SourcePath returns the path used to open the backing file, when available.
+func (a *Archive) SourcePath() string {
+	if a.file == nil {
+		return ""
+	}
+	return a.file.Name()
 }
 
 func (a *Archive) Close() error {
@@ -115,6 +192,12 @@ func (a *Archive) Info() Information {
 		info.DataEnd = a.footer.DataEnd
 		info.DirectoryOffset = a.footer.Root
 		info.Segments = a.footer.Segments
+	}
+	if a.lineage != nil {
+		info.Lineage = &LineageInfo{
+			Kind: a.lineage.Kind, Version: a.lineage.Version, Records: len(a.lineage.Records),
+			SourceSHA256: a.lineage.Source.SHA256, SourcePath: a.lineage.Source.Path,
+		}
 	}
 	info.Issues = append([]Issue(nil), a.initial...)
 	return info

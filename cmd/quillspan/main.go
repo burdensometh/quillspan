@@ -48,6 +48,13 @@ func (a application) run(ctx context.Context, args []string) int {
 		"verify":      a.verify,
 		"segment":     a.segment,
 		"repack":      a.repack,
+		"trace":       a.trace,
+		"lineage":     a.trace,
+		"link":        a.trace,
+		"relink":      a.trace,
+		"provenance":  a.trace,
+		"map":         a.trace,
+		"origin":      a.trace,
 		"compare":     a.compare,
 		"measure":     a.measure,
 		"envelope":    a.envelope,
@@ -92,6 +99,7 @@ Commands:
   verify    Physically read the data and cross-check its directory
   segment   Inspect a segment or a single sample at a physical address
   repack    Reseal verified physical samples into a new archive
+  trace     Map positions and samples between a repacked/cropped archive and its source (aliases: lineage, link, relink, provenance, map, origin)
   compare   Compare original sample representations by clock name and ordinal
   measure   Cross-check an indexed window against a full physical traversal
   envelope  Compute samples and exact numeric extrema within time buckets

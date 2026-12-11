@@ -9,12 +9,13 @@ import (
 )
 
 const (
-	HeaderBytes       = 32
-	FrameBytes        = 32
-	FooterBytes       = 48
-	MaxBody           = 4 << 20
-	MaxArchive  int64 = 16 << 30
-	MaxSegments       = 32768
+	HeaderBytes          = 32
+	FrameBytes           = 32
+	FooterBytes          = 48
+	MaxBody              = 4 << 20
+	MaxLineageBody       = 256 << 20
+	MaxArchive     int64 = 16 << 30
+	MaxSegments          = 32768
 )
 
 const (
@@ -23,11 +24,22 @@ const (
 )
 
 const (
-	RoleData byte = 1
-	RoleFlat byte = 2
-	RoleLeaf byte = 3
-	RoleRoot byte = 4
+	RoleData    byte = 1
+	RoleFlat    byte = 2
+	RoleLeaf    byte = 3
+	RoleRoot    byte = 4
+	RoleLineage byte = 5
 )
+
+// RoleBodyLimit returns the maximum accepted payload size for a frame role.
+// Lineage documents may carry one mapping per retained sample and are allowed
+// a larger body than directory frames.
+func RoleBodyLimit(role byte) uint32 {
+	if role == RoleLineage {
+		return MaxLineageBody
+	}
+	return MaxBody
+}
 
 var archiveMagic = [8]byte{'Q', 'U', 'I', 'L', 'L', 'S', 'P', 'N'}
 var footerMagic = [8]byte{'Q', 'S', 'P', 'A', 'N', 'E', 'N', 'D'}
@@ -53,6 +65,8 @@ func RoleName(role byte) string {
 		return "leaf"
 	case RoleRoot:
 		return "root"
+	case RoleLineage:
+		return "lineage"
 	default:
 		return "unknown"
 	}
@@ -129,14 +143,14 @@ func DecodeFrameHeader(data []byte) (FrameHeader, error) {
 	if Checksum(data[:28]) != le.Uint32(data[28:]) {
 		return FrameHeader{}, errors.New("frame header checksum differs")
 	}
-	if data[4] < RoleData || data[4] > RoleRoot || data[5] != 1 ||
+	if data[4] < RoleData || data[4] > RoleLineage || data[5] != 1 ||
 		le.Uint16(data[6:]) != 0 || le.Uint32(data[24:]) != 0 {
 		return FrameHeader{}, errors.New("frame has unknown role, revision or flags")
 	}
 	h := FrameHeader{
 		Kind: data[4], Bytes: le.Uint32(data[8:]), CRC: le.Uint32(data[12:]), ID: le.Uint64(data[16:]),
 	}
-	if h.Bytes == 0 || h.Bytes > MaxBody {
+	if h.Bytes == 0 || h.Bytes > RoleBodyLimit(h.Kind) {
 		return FrameHeader{}, errors.New("frame body size exceeds limit")
 	}
 	if (h.Kind == RoleData || h.Kind == RoleLeaf) != (h.ID != 0) {
