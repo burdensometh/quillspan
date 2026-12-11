@@ -30,7 +30,7 @@ func (a *Archive) SegmentAt(ctx context.Context, offset int64, readLimit uint64)
 	}
 	var segment Segment
 	if err == nil {
-		segment, err = a.readSegment(session, offset, header)
+		segment, _, err = a.readSegment(session, offset, header)
 	}
 	result := AddressResult{Work: session.Metrics()}
 	if err != nil {

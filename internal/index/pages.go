@@ -201,6 +201,34 @@ func (d Directory) Pages() []Page {
 	return out
 }
 
+// Entry returns the directory entry for the given physical data-sequence id.
+// Flat directories are searched in memory; paged directories read the leaf
+// that covers the id. It reports false when the id is outside the directory
+// or the covering leaf cannot be read.
+func (d Directory) Entry(session *framing.Session, id uint64, cat model.Catalog) (Entry, bool) {
+	for _, e := range d.flat {
+		if e.ID == id {
+			return e, true
+		}
+	}
+	for i, p := range d.pages {
+		if id < p.FirstID || id >= p.FirstID+uint64(p.Count) {
+			continue
+		}
+		entries, err := d.readLeaf(session, i, cat)
+		if err != nil {
+			return Entry{}, false
+		}
+		for _, e := range entries {
+			if e.ID == id {
+				return e, true
+			}
+		}
+		return Entry{}, false
+	}
+	return Entry{}, false
+}
+
 func (d Directory) readLeaf(session *framing.Session, i int, cat model.Catalog) ([]Entry, error) {
 	page := d.pages[i]
 	header, err := session.ReadFrameHeader(page.Offset, page.Offset+int64(page.Bytes))

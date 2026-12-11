@@ -48,6 +48,10 @@ type Options struct {
 	ReadLimit    uint64
 	ScanLimit    int64
 	RequireIndex bool
+	// OnLoss, when set, receives each located unreadable raw range as the
+	// traversal encounters it. The callback runs before the next recovered
+	// segment is emitted.
+	OnLoss func(LossRange)
 }
 
 func DefaultOptions() Options {
@@ -61,6 +65,7 @@ type Result struct {
 	VisitedSegments  uint64          `json:"visited_segments"`
 	SelectedSegments uint64          `json:"selected_segments"`
 	Issues           []Issue         `json:"issues,omitempty"`
+	Losses           []LossRange     `json:"loss_ranges,omitempty"`
 	SuppressedIssues uint64          `json:"suppressed_issues,omitempty"`
 	IO               framing.Metrics `json:"io"`
 	Directory        index.Work      `json:"directory"`
@@ -145,8 +150,9 @@ func (a *Archive) visitIndexed(session *framing.Session, opts Options, r *Result
 			err = errors.New("data envelope differs from selected directory entry")
 		}
 		var segment Segment
+		var layout codec.Layout
 		if err == nil {
-			segment, err = a.readSegment(session, expected.Offset, header)
+			segment, layout, err = a.readSegment(session, expected.Offset, header)
 		}
 		if err == nil && segment.Entry != expected {
 			err = errors.New("reconstructed segment differs from selected directory entry")
@@ -158,6 +164,19 @@ func (a *Archive) visitIndexed(session *framing.Session, opts Options, r *Result
 			issue := newIssue(expected.Offset, expected.ID, "indexed-segment", err, true)
 			issue.End = expected.End()
 			r.add(issue)
+			clock := expected.Clock
+			if clock == 0 && layout.Summary.Clock != 0 {
+				clock = layout.Summary.Clock
+			}
+			r.recordLoss(opts, LossRange{
+				Clock:     clock,
+				Offset:    expected.Offset,
+				End:       expected.End(),
+				Segment:   expected.ID,
+				Stage:     "indexed-segment",
+				Detail:    err.Error(),
+				LocatedBy: "directory",
+			})
 			continue
 		}
 		if err := selectPoints(segment, opts.Filter, r, emit); err != nil {
@@ -167,34 +186,36 @@ func (a *Archive) visitIndexed(session *framing.Session, opts Options, r *Result
 	return session.Check()
 }
 
-func (a *Archive) readSegment(session *framing.Session, offset int64, h framing.FrameHeader) (Segment, error) {
+func (a *Archive) readSegment(session *framing.Session, offset int64, h framing.FrameHeader) (Segment, codec.Layout, error) {
 	body, err := session.Body(offset, h, codec.MaxBytes)
 	if err != nil {
-		return Segment{}, err
+		return Segment{}, codec.Layout{}, err
 	}
 	samples, layout, err := codec.Decode(body)
 	if err != nil {
-		return Segment{}, err
+		// layout still carries the 56-byte prefix summary (clock, bounds)
+		// when the failure is in a compressed lane.
+		return Segment{}, layout, err
 	}
 	clock, ok := a.catalog.ByID(layout.Summary.Clock)
 	if !ok {
-		return Segment{}, fmt.Errorf("segment uses missing clock %d", layout.Summary.Clock)
+		return Segment{}, layout, fmt.Errorf("segment uses missing clock %d", layout.Summary.Clock)
 	}
 	entry, err := index.NewEntry(offset, h, layout.Summary, clock)
 	if err != nil {
-		return Segment{}, err
+		return Segment{}, layout, err
 	}
 	points := make([]model.Point, len(samples))
 	for i, s := range samples {
 		time, err := clock.Project(s.Tick)
 		if err != nil {
-			return Segment{}, fmt.Errorf("row %d: %w", i, err)
+			return Segment{}, layout, fmt.Errorf("row %d: %w", i, err)
 		}
 		points[i] = model.Point{
 			Sample: s, Time: time, Source: model.Position{Offset: offset, Segment: h.ID, Row: uint32(i)},
 		}
 	}
-	return Segment{Entry: entry, Layout: layout, Points: points}, nil
+	return Segment{Entry: entry, Layout: layout, Points: points}, layout, nil
 }
 
 func selectPoints(s Segment, filter model.Filter, r *Result, emit func(Segment) error) error {

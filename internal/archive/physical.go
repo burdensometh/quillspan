@@ -1,6 +1,7 @@
 package archive
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -88,7 +89,7 @@ func (w *walk) step(at int64, emit func(Segment) error) (next int64, done bool, 
 	w.lastID = header.ID
 	w.frames++
 	w.result.VisitedSegments++
-	segment, err := w.archive.readSegment(w.session, at, header)
+	segment, layout, err := w.archive.readSegment(w.session, at, header)
 	if err != nil {
 		if isStop(err) {
 			return 0, false, err
@@ -96,6 +97,26 @@ func (w *walk) step(at int64, emit func(Segment) error) (next int64, done bool, 
 		issue := newIssue(at, header.ID, "physical-segment", err, true)
 		issue.End = next
 		w.result.add(issue)
+		clock := layout.Summary.Clock
+		if clock == 0 {
+			if entry, ok := w.archive.directory.Entry(w.session, header.ID, w.archive.catalog); ok {
+				clock = entry.Clock
+			}
+		}
+		if clock == 0 {
+			if recovered, _ := w.probeLostClock(at); recovered != 0 {
+				clock = recovered
+			}
+		}
+		w.result.recordLoss(w.opts, LossRange{
+			Clock:     clock,
+			Offset:    at,
+			End:       next,
+			Segment:   header.ID,
+			Stage:     "physical-segment",
+			Detail:    err.Error(),
+			LocatedBy: "frame",
+		})
 		return next, false, nil
 	}
 	first, last := segment.Points[0].Sample, segment.Points[len(segment.Points)-1].Sample
@@ -104,6 +125,15 @@ func (w *walk) step(at int64, emit func(Segment) error) (next int64, done bool, 
 			issue := newIssue(at, header.ID, "clock-sequence", err, true)
 			issue.End = next
 			w.result.add(issue)
+			w.result.recordLoss(w.opts, LossRange{
+				Clock:     first.Clock,
+				Offset:    at,
+				End:       next,
+				Segment:   header.ID,
+				Stage:     "clock-sequence",
+				Detail:    err.Error(),
+				LocatedBy: "frame",
+			})
 			return next, false, nil
 		}
 	}
@@ -133,6 +163,7 @@ func (w *walk) resync(at int64, cause error) (int64, bool, error) {
 			followup.Detail += ". No scan bytes remain"
 		}
 		w.result.add(followup)
+		w.recordResyncLoss(at, w.extent, cause)
 		if isStop(err) {
 			return 0, false, err
 		}
@@ -140,7 +171,60 @@ func (w *walk) resync(at int64, cause error) (int64, bool, error) {
 	}
 	issue.End = found
 	w.result.add(issue)
+	w.recordResyncLoss(at, found, cause)
 	return found, false, nil
+}
+
+// recordResyncLoss attributes a lost physical span to the segment sequence
+// that should have started at the damaged address when the directory is
+// available, falling back to the damaged frame's own prefix.
+func (w *walk) recordResyncLoss(offset, end int64, cause error) {
+	loss := LossRange{
+		Offset:    offset,
+		End:       end,
+		Stage:     "physical-gap",
+		Detail:    cause.Error(),
+		LocatedBy: "resync",
+	}
+	if id := w.lastID + 1; id >= 1 && id <= framing.MaxSegments {
+		loss.Segment = id
+		if entry, ok := w.archive.directory.Entry(w.session, id, w.archive.catalog); ok {
+			loss.Clock = entry.Clock
+		}
+	}
+	if loss.Clock == 0 {
+		if clock, segment := w.probeLostClock(offset); clock != 0 {
+			loss.Clock = clock
+			if loss.Segment == 0 {
+				loss.Segment = segment
+			}
+		}
+	}
+	w.result.recordLoss(w.opts, loss)
+}
+
+// probeLostClock reads a damaged frame envelope and the clock field of its
+// sample prefix without decoding the lanes. It is best effort: any read or
+// checksum failure yields zero values.
+func (w *walk) probeLostClock(offset int64) (clock uint32, segment uint64) {
+	var envelope [framing.FrameBytes]byte
+	if err := w.session.ReadAt(envelope[:], offset); err != nil {
+		return 0, 0
+	}
+	header, err := framing.DecodeFrameHeader(envelope[:])
+	if err != nil || header.Kind != framing.RoleData {
+		return 0, 0
+	}
+	segment = header.ID
+	var prefix [4]byte
+	if err := w.session.ReadAt(prefix[:], offset+framing.FrameBytes); err != nil {
+		return 0, segment
+	}
+	clock = binary.LittleEndian.Uint32(prefix[:])
+	if _, ok := w.archive.catalog.ByID(clock); !ok {
+		return 0, segment
+	}
+	return clock, segment
 }
 
 func (w *walk) confirmSample(at int64, h framing.FrameHeader) (bool, error) {
